@@ -1,0 +1,6 @@
+{
+  "name": "ShyamPrint",
+  "description": "QR-based printing management system with owner approval workflow, live order tracking, Android Print Framework integration, and companion customer web portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

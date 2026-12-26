@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">ShyamPrint</string>
+    <string name="brand_tagline">QR-Based Smart Print Management</string>
+    <string name="nav_dashboard">Orders</string>
+    <string name="nav_history">History</string>
+    <string name="nav_qr">Shop QR</string>
+    <string name="nav_settings">Settings</string>
+    <string name="owner_login_title">Owner Sign In</string>
+    <string name="owner_setup_title">Create Owner Account</string>
+    <string name="customer_portal_cta">Open Customer Order Portal</string>
+    <string name="approval_rule_banner">Strict Approval Gate: Documents never print automatically and cannot print until approved by an authenticated owner.</string>
+    <string name="print_service_note">Printing uses the native Android Print Framework for Epson, Canon, HP, Brother, and Mopria printers. System print preview always opens before printing.</string>
+    <string name="notification_channel_orders">New Print Orders</string>
+    <string name="notification_channel_orders_desc">Alerts when a customer submits a print order awaiting owner approval.</string>
+    <string name="cd_brand_logo">ShyamPrint logo</string>
+    <string name="cd_hero_banner">ShyamPrint studio banner</string>
+    <string name="cd_empty_queue">No print orders in queue</string>
+    <string name="cd_qr_code">Shop QR code</string>
+    <string name="cd_document_preview">Uploaded document preview</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_search">Search orders</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_refresh">Refresh orders</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="cd_sign_out">Sign out</string>
+    <string name="cd_share_qr">Share QR code</string>
+    <string name="cd_save_qr">Download QR code</string>
+    <string name="cd_add_shop">Add shop</string>
+    <string name="cd_prev_page">Previous page</string>
+    <string name="cd_next_page">Next page</string>
+</resources>

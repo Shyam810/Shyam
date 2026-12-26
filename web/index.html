@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShyamPrint — Upload & Send Print Order</title>
+  <meta name="theme-color" content="#655AE4" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="brand-header">
+      <div class="brand-row">
+        <div class="brand-mark" aria-hidden="true">SP</div>
+        <div>
+          <h1>ShyamPrint</h1>
+          <p id="shopSubtitle">Loading shop details…</p>
+        </div>
+      </div>
+      <span id="shopBadge" class="shop-badge">QR Order Portal</span>
+    </header>
+
+    <div class="security-banner" role="note">
+      <span class="lock-dot" aria-hidden="true"></span>
+      <span><strong>Owner Approval Required:</strong> Documents never print directly. Your order awaits review by the shop owner before printing.</span>
+    </div>
+
+    <main id="orderFormSection">
+      <form id="printOrderForm" class="card-stack" novalidate>
+        <!-- Customer Details -->
+        <section class="card">
+          <h2>1. Your Details</h2>
+          <div class="grid-2">
+            <label class="field">
+              <span>Full Name *</span>
+              <input id="customerName" type="text" required minlength="2" maxlength="80" placeholder="Enter your name" />
+            </label>
+            <label class="field">
+              <span>Mobile Number *</span>
+              <input id="customerPhone" type="tel" required pattern="[+0-9\s-]{7,18}" placeholder="+91 98765 43210" />
+            </label>
+          </div>
+        </section>
+
+        <!-- Document Upload & Preview -->
+        <section class="card">
+          <h2>2. Upload Document</h2>
+          <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload PDF, JPG, or PNG file">
+            <input id="fileInput" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" hidden />
+            <div class="drop-icon" aria-hidden="true">↑</div>
+            <p class="drop-title" id="dropTitle">Tap to choose or drag & drop</p>
+            <p class="drop-hint">PDF, JPG, or PNG • Max 25 MB</p>
+          </div>
+          <div id="previewContainer" class="preview-box hidden">
+            <div class="preview-meta">
+              <strong id="fileNameLabel"></strong>
+              <span id="fileSizeLabel" class="mono"></span>
+            </div>
+            <img id="imagePreview" class="image-preview hidden" alt="Document preview" />
+            <object id="pdfPreview" class="pdf-preview hidden" type="application/pdf"></object>
+          </div>
+        </section>
+
+        <!-- Print Options -->
+        <section class="card">
+          <h2>3. Print Settings</h2>
+          <div class="grid-3">
+            <label class="field">
+              <span>Copies</span>
+              <input id="copiesInput" type="number" min="1" max="50" value="1" />
+            </label>
+            <label class="field">
+              <span>Sets / Quantity</span>
+              <input id="quantityInput" type="number" min="1" max="50" value="1" />
+            </label>
+            <label class="field">
+              <span>Paper Size</span>
+              <select id="paperSize">
+                <option value="A4" selected>A4 (210×297 mm)</option>
+                <option value="A3">A3 (297×420 mm)</option>
+                <option value="LETTER">Letter (8.5×11 in)</option>
+                <option value="LEGAL">Legal (8.5×14 in)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="grid-2">
+            <label class="field">
+              <span>Pages to Print</span>
+              <select id="pageSelectionMode">
+                <option value="ALL" selected>All Pages</option>
+                <option value="ODD">Odd Pages</option>
+                <option value="EVEN">Even Pages</option>
+                <option value="CUSTOM">Specific Page Range</option>
+              </select>
+            </label>
+            <label class="field hidden" id="customRangeWrapper">
+              <span>Page Range</span>
+              <input id="customPageRange" type="text" placeholder="e.g., 1-3, 5" />
+            </label>
+          </div>
+
+          <div class="grid-3">
+            <label class="field">
+              <span>Colour Mode</span>
+              <select id="colorMode">
+                <option value="BW" selected>Black & White</option>
+                <option value="COLOR">Colour</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Sides</span>
+              <select id="duplexMode">
+                <option value="SINGLE" selected>Single-Sided</option>
+                <option value="DOUBLE">Double-Sided</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Orientation</span>
+              <select id="orientation">
+                <option value="PORTRAIT" selected>Portrait</option>
+                <option value="LANDSCAPE">Landscape</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="field">
+            <span>Special Instructions (optional)</span>
+            <textarea id="specialInstructions" rows="2" maxlength="400" placeholder="Spiral binding, stapling, glossy cover, etc."></textarea>
+          </label>
+        </section>
+
+        <!-- Estimate & Submit -->
+        <section class="card estimate-card">
+          <div class="estimate-row">
+            <div>
+              <p class="estimate-label">Estimated Price</p>
+              <p id="estimateFormula" class="estimate-sub">Calculated dynamically on submission</p>
+            </div>
+            <div id="estimateAmount" class="estimate-value mono">₹0.00</div>
+          </div>
+          <div id="formError" class="error-box hidden" role="alert"></div>
+          <button id="submitBtn" type="submit" class="btn-primary">
+            Submit Print Order for Approval
+          </button>
+        </section>
+      </form>
+    </main>
+
+    <!-- Order Confirmation -->
+    <section id="confirmationSection" class="card confirmation-card hidden">
+      <div class="confirm-icon" aria-hidden="true">✓</div>
+      <h2>Order Submitted!</h2>
+      <p id="confirmedOrderId" class="order-id mono"></p>
+      <div id="confirmedStatusBadge" class="status-pill pending">Pending Approval</div>
+      <p class="confirm-note">
+        Your order is locked in <strong>PENDING APPROVAL</strong> and has been sent to the shop owner's Android app.
+        Printing will only begin after the owner approves it.
+      </p>
+      <div class="confirm-summary">
+        <span>Estimated Total</span>
+        <strong id="confirmedAmount" class="mono"></strong>
+      </div>
+      <button id="newOrderBtn" type="button" class="btn-secondary">Submit Another Document</button>
+    </section>
+
+    <footer class="footer">
+      Powered by <strong>ShyamPrint</strong> • Secure QR-Based Print Workflow
+    </footer>
+  </div>
+
+  <!-- Optional override for backend API origin when hosted on separate domains -->
+  <script>
+    window.SHYAMPRINT_CONFIG = {
+      API_BASE_URL: window.localStorage.getItem('shyamprint_api_base') || window.location.origin
+    };
+  </script>
+  <script src="./app.js"></script>
+</body>
+</html>
