@@ -53,6 +53,10 @@ import com.example.ui.theme.StatusRejectedFg
 @Composable
 fun SettingsScreen(
     prefs: AppPreferencesState,
+    ownerDisplayName: String,
+    ownerEmail: String,
+    isCloudSynced: Boolean,
+    cloudSyncError: String?,
     connectionStatus: String?,
     isSyncing: Boolean,
     onSaveUrls: (backendUrl: String, customerWebUrl: String) -> Unit,
@@ -97,18 +101,48 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Signed-in Owner", style = MaterialTheme.typography.titleMedium)
-                    Text(prefs.ownerName.ifBlank { "Shop Owner" }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                    Text(prefs.ownerEmail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Signed-in Owner (Google)", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = if (prefs.isServerAuthenticated) {
-                            "Authenticated with Node.js / PostgreSQL Backend"
-                        } else {
-                            "Running in Local Shop Vault Mode (Room SQLite)"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (prefs.isServerAuthenticated) StatusApprovedFg else MaterialTheme.colorScheme.primary
+                        ownerDisplayName.ifBlank { prefs.ownerName.ifBlank { "Shop Owner" } },
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
+                    Text(
+                        ownerEmail.ifBlank { prefs.ownerEmail },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            tint = if (isCloudSynced) StatusApprovedFg else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when {
+                                !cloudSyncError.isNullOrBlank() -> "Cloud Firestore sync issue: $cloudSyncError"
+                                isCloudSynced -> "Connected to Cloud Firestore (Real-time sync active)"
+                                else -> "Connecting to Cloud Firestore..."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                !cloudSyncError.isNullOrBlank() -> StatusRejectedFg
+                                isCloudSynced -> StatusApprovedFg
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                        )
+                    }
+                    if (prefs.isServerAuthenticated) {
+                        Text(
+                            text = "Also linked to optional Node.js / PostgreSQL Backend",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     OutlinedButton(
                         onClick = onSignOut,
@@ -143,7 +177,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Backend API & Website", style = MaterialTheme.typography.titleMedium)
+                        Text("Optional Backend API & Website", style = MaterialTheme.typography.titleMedium)
                     }
                     OutlinedTextField(
                         value = backendUrl,
@@ -208,8 +242,8 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-refresh orders", style = MaterialTheme.typography.bodyMedium)
-                            Text("Poll backend every 20s when connected", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Auto-refresh optional backend", style = MaterialTheme.typography.bodyMedium)
+                            Text("Cloud Firestore syncs live; poll custom API every 20s", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = prefs.autoRefreshEnabled,

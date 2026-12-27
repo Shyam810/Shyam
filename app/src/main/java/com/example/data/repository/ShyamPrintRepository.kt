@@ -20,14 +20,21 @@ import com.example.data.model.PrintOrientation
 import com.example.data.model.ShopEntity
 import com.example.data.remote.AuthRequest
 import com.example.data.remote.CreateShopRequest
+import com.example.data.remote.FirestoreOrder
+import com.example.data.remote.FirestoreShop
+import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.remote.OrderDto
 import com.example.data.remote.RejectRequest
 import com.example.data.remote.ShyamPrintApiService
 import com.example.data.remote.StatusUpdateRequest
 import com.example.util.DocumentStorageHelper
 import com.example.util.OrderNotificationHelper
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -58,11 +65,95 @@ data class CustomerOrderSubmission(
 class ShyamPrintRepository(
     private val context: Context,
     private val db: ShyamPrintDatabase,
-    val preferences: SecurePreferences
+    val preferences: SecurePreferences,
+    val firestoreSync: FirestoreSyncRepository = FirestoreSyncRepository(context)
 ) {
     private val shopDao = db.shopDao()
     private val orderDao = db.printOrderDao()
     private val auditDao = db.auditEventDao()
+
+    fun isOwnerAuthenticated(): Boolean = Firebase.auth.currentUser != null
+
+    private fun resolveOwnerActorName(prefs: AppPreferencesState): String {
+        val user = Firebase.auth.currentUser
+        return user?.displayName?.takeIf { it.isNotBlank() }
+            ?: user?.email?.takeIf { it.isNotBlank() }
+            ?: prefs.ownerName.ifBlank { prefs.ownerEmail.ifBlank { "Owner" } }
+    }
+
+    private suspend inline fun <T> runCancellableCatching(block: suspend () -> T): Result<T> {
+        return try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncOwnerProfile(displayName: String, email: String): Result<Unit> {
+        if (!isOwnerAuthenticated()) return Result.success(Unit)
+        val prefs = preferences.getSnapshot()
+        return firestoreSync.ensureOwnerProfile(
+            displayName = displayName,
+            email = email,
+            shopName = prefs.shopName
+        )
+    }
+
+    suspend fun cacheFirestoreShops(cloudShops: List<FirestoreShop>) {
+        if (cloudShops.isEmpty()) return
+        val entities = with(firestoreSync) {
+            cloudShops.filter { it.shopId.isNotBlank() }.map { it.toEntity() }
+        }
+        if (entities.isNotEmpty()) {
+            shopDao.upsertShops(entities)
+        }
+    }
+
+    suspend fun cacheFirestoreOrders(cloudOrders: List<FirestoreOrder>) {
+        if (cloudOrders.isEmpty()) return
+        val pendingTotal = cloudOrders.count { it.status == OrderStatus.PENDING_APPROVAL.apiValue }
+        cloudOrders.filter { it.orderId.isNotBlank() }.forEach { remote ->
+            val existing = orderDao.getOrderById(remote.orderId)
+            val entity = with(firestoreSync) {
+                remote.toEntity(existingLocalPath = existing?.localFilePath.orEmpty())
+            }
+            if (existing == null && entity.statusEnum == OrderStatus.PENDING_APPROVAL) {
+                OrderNotificationHelper.notifyNewPendingOrder(
+                    context = context,
+                    orderId = entity.orderId,
+                    customerName = entity.customerName,
+                    documentName = entity.documentName,
+                    pendingCount = pendingTotal
+                )
+            }
+            orderDao.upsertOrder(entity)
+        }
+    }
+
+    suspend fun syncDefaultShopAndUnsyncedOrders() {
+        if (!isOwnerAuthenticated()) return
+        ensureDefaultShopExists()
+        val localShops = shopDao.observeShops().first()
+        localShops.forEach { shop ->
+            firestoreSync.upsertShop(shop)
+        }
+        val unsynced = orderDao.observeAllOrders().first()
+            .filter { !it.syncedWithServer && it.statusEnum == OrderStatus.PENDING_APPROVAL }
+        unsynced.forEach { order ->
+            val result = firestoreSync.createPendingOrder(order)
+            if (result.isSuccess) {
+                orderDao.upsertOrder(order.copy(syncedWithServer = true))
+                firestoreSync.recordAuditEvent(
+                    orderId = order.orderId,
+                    action = "ORDER_SYNCED_TO_CLOUD",
+                    actor = "Owner",
+                    details = "Synced local pending order to Cloud Firestore."
+                )
+            }
+        }
+    }
 
     val preferencesFlow: Flow<AppPreferencesState> = preferences.stateFlow
     val allOrdersFlow: Flow<List<PrintOrderEntity>> = orderDao.observeAllOrders()
@@ -208,12 +299,12 @@ class ShyamPrintRepository(
     }
 
     suspend fun createShop(name: String, address: String, phone: String): Result<ShopEntity> =
-        runCatching {
+        runCancellableCatching {
             require(name.trim().length >= 2) { "Shop name is required." }
             val prefs = preferences.getSnapshot()
-            require(prefs.isLoggedIn) { "Only authenticated owners can add shops." }
+            require(isOwnerAuthenticated()) { "Only Google-authenticated owners can add shops." }
 
-            if (prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank() && prefs.authToken.isNotBlank()) {
+            val shop = if (prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank() && prefs.authToken.isNotBlank()) {
                 val api = ShyamPrintApiService.create(prefs.backendBaseUrl)
                 val resp = api.createShop(
                     bearer = "Bearer ${prefs.authToken}",
@@ -223,10 +314,7 @@ class ShyamPrintRepository(
                     throw IllegalStateException("Could not create shop on server (HTTP ${resp.code()}).")
                 }
                 val dto = resp.body()!!
-                ShopEntity(dto.shopId, dto.name, dto.address, dto.phone).also {
-                    shopDao.upsertShop(it)
-                    preferences.updateActiveShop(it.shopId, it.name)
-                }
+                ShopEntity(dto.shopId, dto.name, dto.address, dto.phone)
             } else {
                 val nextId = "SP-SHOP-${UUID.randomUUID().toString().take(6).uppercase()}"
                 ShopEntity(
@@ -234,15 +322,19 @@ class ShyamPrintRepository(
                     name = name.trim(),
                     address = address.trim(),
                     phone = phone.trim()
-                ).also {
-                    shopDao.upsertShop(it)
-                    preferences.updateActiveShop(it.shopId, it.name)
-                }
+                )
             }
+
+            if (isOwnerAuthenticated()) {
+                firestoreSync.upsertShop(shop).getOrThrow()
+            }
+            shopDao.upsertShop(shop)
+            preferences.updateActiveShop(shop.shopId, shop.name)
+            shop
         }
 
     suspend fun submitCustomerOrder(submission: CustomerOrderSubmission): Result<PrintOrderEntity> =
-        runCatching {
+        runCancellableCatching {
             require(submission.customerName.trim().length >= 2) { "Please enter your full name." }
             val cleanPhone = submission.customerPhone.filter { it.isDigit() || it == '+' }
             require(cleanPhone.length >= 7) { "Please enter a valid mobile number." }
@@ -345,30 +437,44 @@ class ShyamPrintRepository(
                 syncedWithServer = synced
             )
 
-            orderDao.upsertOrder(entity)
+            var finalEntity = entity
+            if (isOwnerAuthenticated()) {
+                val cloudResult = firestoreSync.createPendingOrder(entity)
+                if (cloudResult.isSuccess) {
+                    finalEntity = entity.copy(syncedWithServer = true)
+                    firestoreSync.recordAuditEvent(
+                        orderId = finalEntity.orderId,
+                        action = "ORDER_SUBMITTED",
+                        actor = "Customer: ${finalEntity.customerName}",
+                        details = "Uploaded ${finalEntity.documentName} (${finalEntity.totalDocumentPages} pg). Locked in PENDING_APPROVAL."
+                    )
+                }
+            }
+
+            orderDao.upsertOrder(finalEntity)
             auditDao.insertEvent(
                 AuditEventEntity(
-                    orderId = entity.orderId,
+                    orderId = finalEntity.orderId,
                     action = "ORDER_SUBMITTED",
-                    actor = "Customer: ${entity.customerName}",
-                    details = "Uploaded ${entity.documentName} (${entity.totalDocumentPages} pg). Locked in PENDING_APPROVAL."
+                    actor = "Customer: ${finalEntity.customerName}",
+                    details = "Uploaded ${finalEntity.documentName} (${finalEntity.totalDocumentPages} pg). Locked in PENDING_APPROVAL."
                 )
             )
 
             val pendingCount = orderDao.getPendingCount()
             OrderNotificationHelper.notifyNewPendingOrder(
                 context = context,
-                orderId = entity.orderId,
-                customerName = entity.customerName,
-                documentName = entity.documentName,
+                orderId = finalEntity.orderId,
+                customerName = finalEntity.customerName,
+                documentName = finalEntity.documentName,
                 pendingCount = pendingCount
             )
-            entity
+            finalEntity
         }
 
-    suspend fun approveOrder(orderId: String): Result<PrintOrderEntity> = runCatching {
+    suspend fun approveOrder(orderId: String): Result<PrintOrderEntity> = runCancellableCatching {
         val prefs = preferences.getSnapshot()
-        require(prefs.isLoggedIn) { "Only authenticated owners can approve orders." }
+        require(isOwnerAuthenticated()) { "Only authenticated owners can approve orders." }
 
         val current = orderDao.getOrderById(orderId)
             ?: throw IllegalArgumentException("Order $orderId not found.")
@@ -376,6 +482,7 @@ class ShyamPrintRepository(
             "Only PENDING APPROVAL orders can be approved."
         }
 
+        val actorName = resolveOwnerActorName(prefs)
         val now = System.currentTimeMillis()
         val updated = if (prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank() && prefs.authToken.isNotBlank()) {
             val api = ShyamPrintApiService.create(prefs.backendBaseUrl)
@@ -387,27 +494,39 @@ class ShyamPrintRepository(
         } else {
             current.copy(
                 status = OrderStatus.APPROVED.apiValue,
-                approvedBy = prefs.ownerName.ifBlank { prefs.ownerEmail },
+                approvedBy = actorName,
                 approvedAt = now,
-                updatedAt = now
+                updatedAt = now,
+                syncedWithServer = true
             )
         }
+
+        if (!current.syncedWithServer) {
+            firestoreSync.createPendingOrder(current).getOrThrow()
+        }
+        firestoreSync.approveOrder(orderId, actorName).getOrThrow()
+        firestoreSync.recordAuditEvent(
+            orderId = orderId,
+            action = "ORDER_APPROVED",
+            actor = "Owner: $actorName",
+            details = "Approved for printing. Document unlocked for Android Print Framework."
+        )
 
         orderDao.upsertOrder(updated)
         auditDao.insertEvent(
             AuditEventEntity(
                 orderId = orderId,
                 action = "ORDER_APPROVED",
-                actor = "Owner: ${updated.approvedBy}",
+                actor = "Owner: $actorName",
                 details = "Approved for printing. Document unlocked for Android Print Framework."
             )
         )
         updated
     }
 
-    suspend fun rejectOrder(orderId: String, reason: String): Result<PrintOrderEntity> = runCatching {
+    suspend fun rejectOrder(orderId: String, reason: String): Result<PrintOrderEntity> = runCancellableCatching {
         val prefs = preferences.getSnapshot()
-        require(prefs.isLoggedIn) { "Only authenticated owners can reject orders." }
+        require(isOwnerAuthenticated()) { "Only authenticated owners can reject orders." }
 
         val current = orderDao.getOrderById(orderId)
             ?: throw IllegalArgumentException("Order $orderId not found.")
@@ -415,6 +534,7 @@ class ShyamPrintRepository(
             "Only PENDING APPROVAL orders can be rejected."
         }
 
+        val actorName = resolveOwnerActorName(prefs)
         val cleanReason = reason.trim().ifBlank { "Rejected by shop owner." }
         val now = System.currentTimeMillis()
         val updated = if (prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank() && prefs.authToken.isNotBlank()) {
@@ -430,25 +550,37 @@ class ShyamPrintRepository(
                 rejectionReason = cleanReason,
                 approvedBy = "",
                 approvedAt = null,
-                updatedAt = now
+                updatedAt = now,
+                syncedWithServer = true
             )
         }
+
+        if (!current.syncedWithServer) {
+            firestoreSync.createPendingOrder(current).getOrThrow()
+        }
+        firestoreSync.rejectOrder(orderId, cleanReason).getOrThrow()
+        firestoreSync.recordAuditEvent(
+            orderId = orderId,
+            action = "ORDER_REJECTED",
+            actor = "Owner: $actorName",
+            details = "Reason: $cleanReason. Printing permanently blocked."
+        )
 
         orderDao.upsertOrder(updated)
         auditDao.insertEvent(
             AuditEventEntity(
                 orderId = orderId,
                 action = "ORDER_REJECTED",
-                actor = "Owner: ${prefs.ownerName.ifBlank { prefs.ownerEmail }}",
+                actor = "Owner: $actorName",
                 details = "Reason: $cleanReason. Printing permanently blocked."
             )
         )
         updated
     }
 
-    suspend fun verifyPrintPermission(orderId: String): Result<PrintOrderEntity> = runCatching {
+    suspend fun verifyPrintPermission(orderId: String): Result<PrintOrderEntity> = runCancellableCatching {
         val prefs = preferences.getSnapshot()
-        require(prefs.isLoggedIn) { "Owner authentication required before printing." }
+        require(isOwnerAuthenticated()) { "Owner authentication required before printing." }
         val order = orderDao.getOrderById(orderId)
             ?: throw IllegalArgumentException("Order $orderId not found.")
         require(order.isPrintable) {
@@ -465,9 +597,10 @@ class ShyamPrintRepository(
         order
     }
 
-    suspend fun markOrderPrinting(orderId: String): Result<PrintOrderEntity> = runCatching {
+    suspend fun markOrderPrinting(orderId: String): Result<PrintOrderEntity> = runCancellableCatching {
         val order = verifyPrintPermission(orderId).getOrThrow()
         val prefs = preferences.getSnapshot()
+        val actorName = resolveOwnerActorName(prefs)
         val now = System.currentTimeMillis()
         val updated = if (prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank() && prefs.authToken.isNotBlank()) {
             val api = ShyamPrintApiService.create(prefs.backendBaseUrl)
@@ -484,29 +617,42 @@ class ShyamPrintRepository(
             order.copy(
                 status = OrderStatus.PRINTING.apiValue,
                 printedAt = now,
-                updatedAt = now
+                updatedAt = now,
+                syncedWithServer = true
             )
         }
+
+        if (order.statusEnum == OrderStatus.APPROVED) {
+            firestoreSync.markPrinting(orderId).getOrThrow()
+        }
+        firestoreSync.recordAuditEvent(
+            orderId = orderId,
+            action = "PRINT_SENT_TO_SPOOLER",
+            actor = "Owner: $actorName",
+            details = "Opened Android Print Framework dialog for approved document."
+        )
+
         orderDao.upsertOrder(updated)
         auditDao.insertEvent(
             AuditEventEntity(
                 orderId = orderId,
                 action = "PRINT_SENT_TO_SPOOLER",
-                actor = "Owner: ${prefs.ownerName.ifBlank { prefs.ownerEmail }}",
+                actor = "Owner: $actorName",
                 details = "Opened Android Print Framework dialog for approved document."
             )
         )
         updated
     }
 
-    suspend fun markOrderCompleted(orderId: String): Result<PrintOrderEntity> = runCatching {
+    suspend fun markOrderCompleted(orderId: String): Result<PrintOrderEntity> = runCancellableCatching {
         val prefs = preferences.getSnapshot()
-        require(prefs.isLoggedIn) { "Only authenticated owners can complete orders." }
+        require(isOwnerAuthenticated()) { "Only authenticated owners can complete orders." }
         val order = orderDao.getOrderById(orderId)
             ?: throw IllegalArgumentException("Order $orderId not found.")
         require(order.statusEnum == OrderStatus.APPROVED || order.statusEnum == OrderStatus.PRINTING) {
             "Only approved or printing orders can be marked Completed."
         }
+        val actorName = resolveOwnerActorName(prefs)
         val now = System.currentTimeMillis()
         val updated = if (prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank() && prefs.authToken.isNotBlank()) {
             val api = ShyamPrintApiService.create(prefs.backendBaseUrl)
@@ -523,15 +669,25 @@ class ShyamPrintRepository(
             order.copy(
                 status = OrderStatus.COMPLETED.apiValue,
                 completedAt = now,
-                updatedAt = now
+                updatedAt = now,
+                syncedWithServer = true
             )
         }
+
+        firestoreSync.markCompleted(orderId).getOrThrow()
+        firestoreSync.recordAuditEvent(
+            orderId = orderId,
+            action = "ORDER_COMPLETED",
+            actor = "Owner: $actorName",
+            details = "Order marked Completed and ready for customer pickup."
+        )
+
         orderDao.upsertOrder(updated)
         auditDao.insertEvent(
             AuditEventEntity(
                 orderId = orderId,
                 action = "ORDER_COMPLETED",
-                actor = "Owner: ${prefs.ownerName.ifBlank { prefs.ownerEmail }}",
+                actor = "Owner: $actorName",
                 details = "Order marked Completed and ready for customer pickup."
             )
         )

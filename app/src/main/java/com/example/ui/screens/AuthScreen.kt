@@ -1,13 +1,11 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,35 +18,22 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,44 +41,45 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ui.auth.GoogleSignInButton
+import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.components.ApprovalRuleCallout
 import com.example.ui.components.BrandMarkIcon
 import com.example.ui.theme.LavenderPrimary
 import com.example.ui.theme.LavenderPrimaryDeep
+import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun AuthScreen(
-    hasOwnerAccount: Boolean,
-    defaultBackendUrl: String,
-    isBusy: Boolean,
-    errorMessage: String?,
-    onRegister: (name: String, email: String, shopName: String, password: String, backendUrl: String) -> Unit,
-    onLogin: (email: String, password: String, backendUrl: String) -> Unit,
-    onOpenCustomerPortal: () -> Unit,
-    onClearError: () -> Unit
+    onGoogleAuthSuccess: (FirebaseUser) -> Unit,
+    onOpenCustomerPortal: () -> Unit
 ) {
-    var isCreateMode by rememberSaveable(hasOwnerAccount) { mutableStateOf(!hasOwnerAccount) }
-    var ownerName by rememberSaveable { mutableStateOf("") }
-    var email by rememberSaveable { mutableStateOf("") }
-    var shopName by rememberSaveable { mutableStateOf("ShyamPrint Main Studio") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var backendUrl by rememberSaveable(defaultBackendUrl) { mutableStateOf(defaultBackendUrl) }
-    var showPassword by rememberSaveable { mutableStateOf(false) }
-    var showServerField by rememberSaveable { mutableStateOf(defaultBackendUrl.isNotBlank()) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var authError by remember { mutableStateOf<String?>(null) }
 
     val heroPainter = if (LocalInspectionMode.current) painterResource(R.drawable.img_hero_banner) else null
+
+    LaunchedEffect(Unit) {
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {},
+            onUnauthenticated = {},
+            scope = scope
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -171,7 +157,7 @@ fun AuthScreen(
                 }
             }
 
-            // Owner Authentication Card
+            // Firebase Google Sign-In Owner Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
@@ -179,162 +165,55 @@ fun AuthScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(22.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = stringResource(R.string.owner_login_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     Text(
-                        text = if (isCreateMode) {
-                            stringResource(R.string.owner_setup_title)
-                        } else {
-                            stringResource(R.string.owner_login_title)
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = !isCreateMode,
-                            onClick = {
-                                isCreateMode = false
-                                onClearError()
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            modifier = Modifier.testTag("auth_mode_login")
-                        ) {
-                            Text("Sign In")
-                        }
-                        SegmentedButton(
-                            selected = isCreateMode,
-                            onClick = {
-                                isCreateMode = true
-                                onClearError()
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            modifier = Modifier.testTag("auth_mode_register")
-                        ) {
-                            Text("Register Owner")
-                        }
-                    }
-
-                    AnimatedVisibility(visible = isCreateMode) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(
-                                value = ownerName,
-                                onValueChange = { ownerName = it },
-                                label = { Text("Owner Full Name") },
-                                leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("auth_owner_name_input")
-                            )
-                            OutlinedTextField(
-                                value = shopName,
-                                onValueChange = { shopName = it },
-                                label = { Text("Print Shop Name") },
-                                leadingIcon = { Icon(Icons.Rounded.Storefront, contentDescription = null) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("auth_shop_name_input")
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = email,
-                        onValueChange = { email = it },
-                        label = { Text("Owner Email") },
-                        leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Email,
-                            imeAction = ImeAction.Next
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auth_email_input")
-                    )
-
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("Password") },
-                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { showPassword = !showPassword },
-                                modifier = Modifier.testTag("auth_toggle_password")
-                            ) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showPassword) "Hide password" else "Show password"
-                                )
-                            }
-                        },
-                        singleLine = true,
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auth_password_input")
+                        text = "Sign in with your Google account to sync print orders, shop QR branches, and approval audit logs securely with Cloud Firestore.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TextButton(
-                            onClick = { showServerField = !showServerField },
-                            modifier = Modifier.testTag("auth_toggle_server")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cloud,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text(if (showServerField) "Hide Backend API URL" else "Connect Node.js Backend")
-                        }
-                    }
-
-                    AnimatedVisibility(visible = showServerField) {
-                        OutlinedTextField(
-                            value = backendUrl,
-                            onValueChange = { backendUrl = it },
-                            label = { Text("Backend API URL (optional)") },
-                            placeholder = { Text("https://api.yourdomain.com") },
-                            supportingText = {
-                                Text("Leave empty to run securely in local shop mode.")
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("auth_backend_url_input")
+                        Icon(
+                            imageVector = Icons.Rounded.CloudDone,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Multi-device cloud sync enabled via Firebase",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
 
-                    if (!errorMessage.isNullOrBlank()) {
+                    if (!authError.isNullOrBlank()) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = errorMessage,
+                                text = authError.orEmpty(),
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(12.dp)
@@ -342,35 +221,13 @@ fun AuthScreen(
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            if (isCreateMode) {
-                                onRegister(ownerName, email, shopName, password, backendUrl)
-                            } else {
-                                onLogin(email, password, backendUrl)
-                            }
+                    GoogleSignInButton(
+                        onAuthSuccess = { user ->
+                            authError = null
+                            onGoogleAuthSuccess(user)
                         },
-                        enabled = !isBusy,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = LavenderPrimary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("auth_submit_button")
-                    ) {
-                        if (isBusy) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        } else {
-                            Text(
-                                text = if (isCreateMode) "Create Owner Account" else "Sign In as Owner",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-                    }
+                        onAuthError = { msg -> authError = msg }
+                    )
                 }
             }
 

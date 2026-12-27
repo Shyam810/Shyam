@@ -1,0 +1,108 @@
+{
+  "entities": {
+    "OwnerProfile": {
+      "title": "OwnerProfile",
+      "description": "Authenticated shop owner profile synced via Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Owner display name." },
+        "email": { "type": "string", "description": "Owner email from Google Sign-In." },
+        "shopName": { "type": "string", "description": "Default shop name." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "displayName", "email", "shopName", "createdAt", "updatedAt"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "A print shop branch owned by an authenticated owner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "shopId": { "type": "string", "description": "Unique shop identifier encoded in QR code." },
+        "name": { "type": "string", "description": "Shop display name." },
+        "address": { "type": "string", "description": "Shop address." },
+        "phone": { "type": "string", "description": "Shop contact phone." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "shopId", "name", "address", "phone", "createdAt", "updatedAt"]
+    },
+    "PrintOrder": {
+      "title": "PrintOrder",
+      "description": "Print order metadata enforcing strict owner approval before printing.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "orderId": { "type": "string", "description": "Unique order identifier." },
+        "shopId": { "type": "string", "description": "Target shop identifier." },
+        "customerName": { "type": "string", "description": "Customer full name." },
+        "customerPhone": { "type": "string", "description": "Customer mobile number." },
+        "documentName": { "type": "string", "description": "Sanitized document filename." },
+        "mimeType": { "type": "string", "enum": ["application/pdf", "image/jpeg", "image/png"] },
+        "fileSizeBytes": { "type": "integer", "description": "File size in bytes (max 25MB)." },
+        "fileSha256": { "type": "string", "description": "SHA-256 hex digest of uploaded file." },
+        "totalDocumentPages": { "type": "integer", "description": "Total pages in document." },
+        "copies": { "type": "integer", "description": "Number of copies (1-50)." },
+        "quantity": { "type": "integer", "description": "Number of sets/quantity (1-50)." },
+        "pageSelectionMode": { "type": "string", "enum": ["ALL", "ODD", "EVEN", "CUSTOM"] },
+        "customPageRange": { "type": "string", "description": "Optional page range string." },
+        "colorMode": { "type": "string", "enum": ["BW", "COLOR"] },
+        "paperSize": { "type": "string", "enum": ["A4", "A3", "LETTER", "LEGAL"] },
+        "duplexMode": { "type": "string", "enum": ["SINGLE", "DOUBLE"] },
+        "orientation": { "type": "string", "enum": ["PORTRAIT", "LANDSCAPE"] },
+        "specialInstructions": { "type": "string", "description": "Optional special print instructions." },
+        "estimatedAmount": { "type": "number", "description": "Estimated order total in INR." },
+        "status": { "type": "string", "enum": ["PENDING_APPROVAL", "APPROVED", "REJECTED", "PRINTING", "COMPLETED"] },
+        "rejectionReason": { "type": "string", "description": "Owner rejection reason if rejected." },
+        "approvedBy": { "type": "string", "description": "Name of approving owner." },
+        "approvedAt": { "type": "string", "format": "date-time", "description": "Optional approval server timestamp." },
+        "printedAt": { "type": "string", "format": "date-time", "description": "Optional print server timestamp." },
+        "completedAt": { "type": "string", "format": "date-time", "description": "Optional completion server timestamp." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp." }
+      },
+      "required": [
+        "userId", "orderId", "shopId", "customerName", "customerPhone",
+        "documentName", "mimeType", "fileSizeBytes", "fileSha256",
+        "totalDocumentPages", "copies", "quantity", "pageSelectionMode",
+        "customPageRange", "colorMode", "paperSize", "duplexMode",
+        "orientation", "specialInstructions", "estimatedAmount",
+        "status", "rejectionReason", "approvedBy", "createdAt", "updatedAt"
+      ]
+    },
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Immutable approval and print audit trail event.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "orderId": { "type": "string", "description": "Related order identifier." },
+        "action": { "type": "string", "description": "Audit action code." },
+        "actor": { "type": "string", "description": "Actor performing the action." },
+        "details": { "type": "string", "description": "Action summary details." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["userId", "orderId", "action", "actor", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/OwnerProfile" },
+      "description": "Private owner profile document isolated per authenticated Google user."
+    },
+    "/users/{userId}/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Multi-shop branches belonging to the authenticated owner."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PrintOrder" },
+      "description": "Print orders enforcing strict PENDING_APPROVAL -> APPROVED -> PRINTING -> COMPLETED transitions."
+    },
+    "/users/{userId}/audit_events/{eventId}": {
+      "schema": { "$ref": "#/entities/AuditEvent" },
+      "description": "Append-only audit trail recording every submit, approval, rejection, print, and completion event."
+    }
+  }
+}

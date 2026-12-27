@@ -1,12 +1,10 @@
 package com.example.ui.viewmodel
 
-import android.app.Application
+import android.content.Context
 import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppPreferencesState
-import com.example.data.local.SecurePreferences
-import com.example.data.local.ShyamPrintDatabase
 import com.example.data.model.AuditEventEntity
 import com.example.data.model.DailySummary
 import com.example.data.model.OrderStatus
@@ -19,6 +17,8 @@ import com.example.util.DocumentStorageHelper
 import com.example.util.OrderNotificationHelper
 import com.example.util.PrintServiceHelper
 import com.example.util.QrCodeGenerator
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -39,11 +40,15 @@ data class OrderUiMessage(
     val isError: Boolean = false
 )
 
-class ShyamPrintViewModel(application: Application) : AndroidViewModel(application) {
+class ShyamPrintViewModel(
+    private val appContext: Context,
+    val repository: ShyamPrintRepository,
+    val ownerUid: String,
+    val ownerDisplayName: String,
+    val ownerEmail: String
+) : ViewModel() {
 
-    private val database = ShyamPrintDatabase.getInstance(application)
-    private val preferences = SecurePreferences(application)
-    val repository = ShyamPrintRepository(application, database, preferences)
+    private val preferences = repository.preferences
 
     val prefsState: StateFlow<AppPreferencesState> = repository.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferencesState())
@@ -69,8 +74,11 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
-    private val _authError = MutableStateFlow<String?>(null)
-    val authError: StateFlow<String?> = _authError.asStateFlow()
+    private val _isCloudSynced = MutableStateFlow(false)
+    val isCloudSynced: StateFlow<Boolean> = _isCloudSynced.asStateFlow()
+
+    private val _cloudSyncError = MutableStateFlow<String?>(null)
+    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
 
     private val _lastSubmittedOrder = MutableStateFlow<PrintOrderEntity?>(null)
     val lastSubmittedOrder: StateFlow<PrintOrderEntity?> = _lastSubmittedOrder.asStateFlow()
@@ -117,19 +125,70 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
             colorOrdersToday = today.count { it.colorMode == "COLOR" },
             totalPagesToday = today.filter { it.statusEnum != OrderStatus.REJECTED }
                 .sumOf { it.totalImpressions },
-            revenueToday = today.filter { it.statusEnum == OrderStatus.COMPLETED || it.statusEnum == OrderStatus.APPROVED || it.statusEnum == OrderStatus.PRINTING }
-                .sumOf { it.estimatedAmount }
+            revenueToday = today.filter {
+                it.statusEnum == OrderStatus.COMPLETED ||
+                    it.statusEnum == OrderStatus.APPROVED ||
+                    it.statusEnum == OrderStatus.PRINTING
+            }.sumOf { it.estimatedAmount }
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DailySummary())
 
     private var autoRefreshJob: Job? = null
 
     init {
-        OrderNotificationHelper.ensureChannel(application)
+        OrderNotificationHelper.ensureChannel(appContext)
         viewModelScope.launch {
             repository.ensureDefaultShopExists()
+            if (ownerUid.isNotBlank()) {
+                repository.syncOwnerProfile(ownerDisplayName, ownerEmail)
+                    .onFailure { err ->
+                        _cloudSyncError.value = err.localizedMessage ?: "Unable to sync owner profile."
+                    }
+                repository.syncDefaultShopAndUnsyncedOrders()
+            }
+        }
+        if (ownerUid.isNotBlank()) {
+            startFirestoreListeners(ownerUid)
         }
         startAutoRefreshLoop()
+    }
+
+    private fun startFirestoreListeners(uid: String) {
+        viewModelScope.launch {
+            repository.firestoreSync.observeShops(uid)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    _isCloudSynced.value = false
+                    _cloudSyncError.value = (firestoreError ?: error).localizedMessage
+                        ?: "Shop cloud sync unavailable."
+                }
+                .collect { cloudShops ->
+                    _isCloudSynced.value = true
+                    _cloudSyncError.value = null
+                    repository.cacheFirestoreShops(cloudShops)
+                }
+        }
+
+        viewModelScope.launch {
+            repository.firestoreSync.observeOrders(uid)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    _isCloudSynced.value = false
+                    _cloudSyncError.value = (firestoreError ?: error).localizedMessage
+                        ?: "Order cloud sync unavailable."
+                }
+                .collect { cloudOrders ->
+                    _isCloudSynced.value = true
+                    _cloudSyncError.value = null
+                    repository.cacheFirestoreOrders(cloudOrders)
+                }
+        }
     }
 
     private fun startAutoRefreshLoop() {
@@ -138,7 +197,7 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
             while (isActive) {
                 delay(20_000L)
                 val prefs = prefsState.value
-                if (prefs.isLoggedIn && prefs.autoRefreshEnabled && prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank()) {
+                if (ownerUid.isNotBlank() && prefs.autoRefreshEnabled && prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank()) {
                     repository.syncFromBackend()
                 }
             }
@@ -153,8 +212,8 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
         _dashboardFilter.value = status
     }
 
-    fun clearAuthError() {
-        _authError.value = null
+    fun clearCloudSyncError() {
+        _cloudSyncError.value = null
     }
 
     fun clearLastSubmittedOrder() {
@@ -167,48 +226,13 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
         repository.observeAuditEvents(orderId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun registerOwner(
-        name: String,
-        email: String,
-        shopName: String,
-        password: String,
-        backendUrl: String
-    ) {
-        viewModelScope.launch {
-            _isBusy.value = true
-            _authError.value = null
-            repository.registerOwner(name, email, shopName, password, backendUrl)
-                .onSuccess {
-                    emitMessage("Owner account created for ${it.shopName}")
-                }
-                .onFailure {
-                    _authError.value = it.message ?: "Unable to create owner account."
-                }
-            _isBusy.value = false
-        }
-    }
-
-    fun loginOwner(email: String, password: String, backendUrl: String) {
-        viewModelScope.launch {
-            _isBusy.value = true
-            _authError.value = null
-            repository.loginOwner(email, password, backendUrl)
-                .onSuccess {
-                    emitMessage("Welcome back, ${it.ownerName}")
-                }
-                .onFailure {
-                    _authError.value = it.message ?: "Sign in failed."
-                }
-            _isBusy.value = false
-        }
-    }
-
-    fun signOut() {
+    fun resetLocalSessionState() {
         viewModelScope.launch {
             repository.signOut()
             _dashboardFilter.value = null
             _searchQuery.value = ""
-            emitMessage("Signed out safely.")
+            _isCloudSynced.value = false
+            _cloudSyncError.value = null
         }
     }
 
@@ -255,10 +279,10 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun printApprovedOrder(activityContext: android.content.Context, order: PrintOrderEntity) {
+    fun printApprovedOrder(activityContext: Context, order: PrintOrderEntity) {
         viewModelScope.launch {
             _isBusy.value = true
-            val isLoggedIn = prefsState.value.isLoggedIn
+            val isAuthenticated = ownerUid.isNotBlank() && repository.isOwnerAuthenticated()
             repository.verifyPrintPermission(order.orderId)
                 .onSuccess { verified ->
                     val fileResult = repository.ensureDocumentDownloaded(verified.orderId)
@@ -267,7 +291,7 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
                         PrintServiceHelper.startApprovedOrderPrint(
                             context = activityContext,
                             order = printableOrder,
-                            isOwnerAuthenticated = isLoggedIn,
+                            isOwnerAuthenticated = isAuthenticated,
                             onPrintStarted = {
                                 viewModelScope.launch {
                                     repository.markOrderPrinting(printableOrder.orderId)
@@ -309,7 +333,7 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
             repository.ensureDocumentDownloaded(orderId)
                 .onSuccess { file ->
                     DocumentStorageHelper.copyDocumentToUri(
-                        context = getApplication(),
+                        context = appContext,
                         localFilePath = file.absolutePath,
                         destinationUri = destinationUri
                     ).onSuccess {
@@ -328,20 +352,26 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshOrders() {
         viewModelScope.launch {
             _isSyncing.value = true
-            val prefs = prefsState.value
-            if (prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank()) {
-                repository.syncFromBackend()
-                    .onSuccess { count ->
-                        val text = if (count > 0) "$count new pending order(s) synced." else "Orders are up to date."
-                        emitMessage(text)
-                    }
-                    .onFailure {
-                        emitMessage(it.message ?: "Unable to sync with backend.", isError = true)
-                    }
-            } else {
-                emitMessage("Local shop queue refreshed.")
+            try {
+                if (ownerUid.isNotBlank()) {
+                    repository.syncDefaultShopAndUnsyncedOrders()
+                }
+                val prefs = prefsState.value
+                if (prefs.isServerAuthenticated && prefs.backendBaseUrl.isNotBlank()) {
+                    repository.syncFromBackend()
+                        .onSuccess { count ->
+                            val text = if (count > 0) "$count new pending order(s) synced." else "Orders are up to date."
+                            emitMessage(text)
+                        }
+                        .onFailure {
+                            emitMessage(it.message ?: "Unable to sync with backend.", isError = true)
+                        }
+                } else {
+                    emitMessage("Cloud Firestore queue refreshed.")
+                }
+            } finally {
+                _isSyncing.value = false
             }
-            _isSyncing.value = false
         }
     }
 
@@ -366,7 +396,7 @@ class ShyamPrintViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             _isBusy.value = true
             QrCodeGenerator.savePosterToUri(
-                context = getApplication(),
+                context = appContext,
                 destinationUri = destinationUri,
                 shopName = shopName,
                 shopId = shopId,

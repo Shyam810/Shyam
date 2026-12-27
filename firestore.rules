@@ -1,0 +1,238 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isPastOrNow(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // Validation Blueprint: OwnerProfile
+    function isValidOwnerProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120 &&
+        isPastOrNow(data.createdAt) &&
+        isPastOrNow(data.updatedAt);
+    }
+
+    // Validation Blueprint: Shop
+    function isValidShop(data, userId, shopId) {
+      return data.userId is string && data.userId == userId &&
+        data.shopId is string && data.shopId == shopId && isValidId(data.shopId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.address is string && data.address.size() <= 240 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        isPastOrNow(data.createdAt) &&
+        isPastOrNow(data.updatedAt);
+    }
+
+    // Validation Blueprint: PrintOrder
+    function isValidOrder(data, userId, orderId) {
+      return data.userId is string && data.userId == userId &&
+        data.orderId is string && data.orderId == orderId && isValidId(data.orderId) &&
+        data.shopId is string && isValidId(data.shopId) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 30 &&
+        data.documentName is string && data.documentName.size() >= 1 && data.documentName.size() <= 140 &&
+        data.mimeType in ['application/pdf', 'image/jpeg', 'image/png'] &&
+        data.fileSizeBytes is int && data.fileSizeBytes > 0 && data.fileSizeBytes <= 26214400 &&
+        data.fileSha256 is string && data.fileSha256.size() <= 128 &&
+        data.totalDocumentPages is int && data.totalDocumentPages >= 1 && data.totalDocumentPages <= 5000 &&
+        data.copies is int && data.copies >= 1 && data.copies <= 50 &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 50 &&
+        data.pageSelectionMode in ['ALL', 'ODD', 'EVEN', 'CUSTOM'] &&
+        data.customPageRange is string && data.customPageRange.size() <= 120 &&
+        data.colorMode in ['BW', 'COLOR'] &&
+        data.paperSize in ['A4', 'A3', 'LETTER', 'LEGAL'] &&
+        data.duplexMode in ['SINGLE', 'DOUBLE'] &&
+        data.orientation in ['PORTRAIT', 'LANDSCAPE'] &&
+        data.specialInstructions is string && data.specialInstructions.size() <= 500 &&
+        data.estimatedAmount is number && data.estimatedAmount >= 0 && data.estimatedAmount <= 1000000 &&
+        data.status in ['PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'PRINTING', 'COMPLETED'] &&
+        data.rejectionReason is string && data.rejectionReason.size() <= 300 &&
+        data.approvedBy is string && data.approvedBy.size() <= 120 &&
+        (!('approvedAt' in data) || isPastOrNow(data.approvedAt)) &&
+        (!('printedAt' in data) || isPastOrNow(data.printedAt)) &&
+        (!('completedAt' in data) || isPastOrNow(data.completedAt)) &&
+        isPastOrNow(data.createdAt) &&
+        isPastOrNow(data.updatedAt);
+    }
+
+    // Validation Blueprint: AuditEvent (append-only)
+    function isValidAuditEvent(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.orderId is string && isValidId(data.orderId) &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 120 &&
+        data.details is string && data.details.size() <= 500 &&
+        isPastOrNow(data.createdAt);
+    }
+
+    // Owner Profile Document
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'email', 'shopName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'shopName', 'createdAt', 'updatedAt']) &&
+        isValidOwnerProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidOwnerProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'shopName', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Multi-shop branches under owner
+      match /shops/{shopId} {
+        allow get: if isOwner(userId) && isValidId(shopId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(shopId) &&
+          incoming().keys().hasAll(['userId', 'shopId', 'name', 'address', 'phone', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'shopId', 'name', 'address', 'phone', 'createdAt', 'updatedAt']) &&
+          isValidShop(incoming(), userId, shopId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(shopId) &&
+          isValidShop(incoming(), userId, shopId) &&
+          incoming().userId == existing().userId &&
+          incoming().shopId == existing().shopId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(shopId);
+      }
+
+      // Print orders enforcing strict approval state machine
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+
+        // CREATE: MUST start in PENDING_APPROVAL with NO approval metadata
+        allow create: if isOwner(userId) &&
+          isValidId(orderId) &&
+          incoming().keys().hasAll([
+            'userId', 'orderId', 'shopId', 'customerName', 'customerPhone',
+            'documentName', 'mimeType', 'fileSizeBytes', 'fileSha256',
+            'totalDocumentPages', 'copies', 'quantity', 'pageSelectionMode',
+            'customPageRange', 'colorMode', 'paperSize', 'duplexMode',
+            'orientation', 'specialInstructions', 'estimatedAmount',
+            'status', 'rejectionReason', 'approvedBy', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'orderId', 'shopId', 'customerName', 'customerPhone',
+            'documentName', 'mimeType', 'fileSizeBytes', 'fileSha256',
+            'totalDocumentPages', 'copies', 'quantity', 'pageSelectionMode',
+            'customPageRange', 'colorMode', 'paperSize', 'duplexMode',
+            'orientation', 'specialInstructions', 'estimatedAmount',
+            'status', 'rejectionReason', 'approvedBy', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidOrder(incoming(), userId, orderId) &&
+          incoming().status == 'PENDING_APPROVAL' &&
+          incoming().approvedBy == '' &&
+          incoming().rejectionReason == '' &&
+          !('approvedAt' in incoming()) &&
+          !('printedAt' in incoming()) &&
+          !('completedAt' in incoming());
+
+        // UPDATE: Action-based state machine with terminal locking on REJECTED & COMPLETED
+        allow update: if isOwner(userId) &&
+          isValidId(orderId) &&
+          isValidOrder(incoming(), userId, orderId) &&
+          incoming().userId == existing().userId &&
+          incoming().orderId == existing().orderId &&
+          incoming().shopId == existing().shopId &&
+          incoming().createdAt == existing().createdAt &&
+          !(existing().status in ['REJECTED', 'COMPLETED']) &&
+          (
+            // Action: Approve (PENDING_APPROVAL -> APPROVED)
+            (
+              existing().status == 'PENDING_APPROVAL' &&
+              incoming().status == 'APPROVED' &&
+              incoming().approvedBy.size() >= 1 &&
+              ('approvedAt' in incoming()) &&
+              isPastOrNow(incoming().approvedAt) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedBy', 'approvedAt', 'updatedAt'])
+            ) ||
+            // Action: Reject (PENDING_APPROVAL -> REJECTED)
+            (
+              existing().status == 'PENDING_APPROVAL' &&
+              incoming().status == 'REJECTED' &&
+              incoming().approvedBy == '' &&
+              !('approvedAt' in incoming()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'approvedBy', 'updatedAt'])
+            ) ||
+            // Action: Mark Printing (APPROVED/PRINTING -> PRINTING)
+            (
+              existing().status in ['APPROVED', 'PRINTING'] &&
+              incoming().status == 'PRINTING' &&
+              existing().approvedBy.size() >= 1 &&
+              ('printedAt' in incoming()) &&
+              isPastOrNow(incoming().printedAt) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'printedAt', 'updatedAt'])
+            ) ||
+            // Action: Mark Completed (APPROVED/PRINTING -> COMPLETED)
+            (
+              existing().status in ['APPROVED', 'PRINTING'] &&
+              incoming().status == 'COMPLETED' &&
+              existing().approvedBy.size() >= 1 &&
+              ('completedAt' in incoming()) &&
+              isPastOrNow(incoming().completedAt) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedAt', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // Append-only audit trail
+      match /audit_events/{eventId} {
+        allow get: if isOwner(userId) && isValidId(eventId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(eventId) &&
+          incoming().keys().hasAll(['userId', 'orderId', 'action', 'actor', 'details', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'orderId', 'action', 'actor', 'details', 'createdAt']) &&
+          isValidAuditEvent(incoming(), userId);
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}
